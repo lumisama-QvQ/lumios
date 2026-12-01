@@ -11,6 +11,8 @@
 ```bash
 sudo bootc switch ghcr.io/lumisama-qvq/lumios:latest
 systemctl reboot
+#重启后
+sudo bootc switch --enforce-container-sigpolicy ghcr.io/lumisama-qvq/lumios:latest
 ```
 
 ## 包含什么
