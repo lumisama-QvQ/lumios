@@ -50,9 +50,11 @@ modules:
   - type: dnf
     install:
       packages:
-        - libgda
+        #- libgda
         - fuse-libs
-        - libgda-sqlite
+        #- libgda-sqlite
+        - podman-compose
+        - freerdp
         - librime-lua
         - firefox-langpacks
         - ibus-rime
