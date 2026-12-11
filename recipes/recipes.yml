@@ -59,6 +59,7 @@ modules:
         - firefox-langpacks
         - ibus-rime
         - gstreamer1-plugin-gtk4
+        - kexec-tools
 
   # L4 CLI：低频，体积小
   - type: dnf
