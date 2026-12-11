@@ -53,6 +53,7 @@ modules:
         #- libgda
         - fuse-libs
         #- libgda-sqlite
+        - mpv
         - podman-compose
         - freerdp
         - librime-lua
