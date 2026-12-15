@@ -4,6 +4,10 @@ on:
     - cron:
         "00 06 * * *"
   push:
+    branches:
+      - "**"
+    tags-ignore:
+      - "**"
     paths-ignore:
       - "**.md"
 
@@ -16,6 +20,8 @@ jobs:
   bluebuild:
     name: Build Custom Image
     runs-on: ubuntu-latest
+    outputs:
+      has_baseline: ${{ steps.snapshot.outputs.has_baseline }}
     permissions:
       contents: read
       packages: write
@@ -28,6 +34,45 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      - name: Snapshot previous image manifest (baseline only)
+        id: snapshot
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for tag in $(gh release list --exclude-drafts --limit 10 --json tagName -q '.[].tagName' || true); do
+            if gh release download "${tag}" -p "manifest.json" -O /tmp/prev-manifest.json 2>/dev/null; then
+              echo "Found baseline manifest in release ${tag}; skipping image pull"
+              rm -f /tmp/prev-manifest.json
+              echo "has_baseline=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+
+          owner_lower="${GITHUB_REPOSITORY_OWNER,,}"
+          img_name="$(awk '/^name:/{sub(/^[^:]*:[[:space:]]*/, ""); sub(/[[:space:]]+#.*$/, ""); print; exit}' recipes/recipes.yml | tr -d '"'\'' ')"
+          image_ref="ghcr.io/${owner_lower}/${img_name}:latest"
+          echo "${GH_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          if command -v skopeo >/dev/null 2>&1; then
+            echo "${GH_TOKEN}" | skopeo login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin >/dev/null 2>&1 || true
+          fi
+
+          if bash .github/scripts/collect-manifest.sh --cleanup "${image_ref}" /tmp/prev-manifest.json; then
+            echo "has_baseline=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No existing :latest image found; release will start as baseline"
+            echo "has_baseline=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload baseline manifest
+        if: steps.snapshot.outputs.has_baseline == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: prev-manifest
+          path: /tmp/prev-manifest.json
+          retention-days: 1
 
       # base64 的 MOK.priv；未配置则跳过签名
       - name: Extract kernel signing key
@@ -53,3 +98,113 @@ jobs:
           skip_checkout: true
 
           maximize_build_space: true
+
+  release:
+    name: Publish Release Notes
+    needs: bluebuild
+    if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Prepare previous manifest
+        id: prev
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prev_tag=""
+          for tag in $(gh release list --exclude-drafts --limit 10 --json tagName -q '.[].tagName' || true); do
+            if gh release download "${tag}" -p "manifest.json" -O /tmp/prev-manifest.json 2>/dev/null; then
+              prev_tag="${tag}"
+              break
+            fi
+          done
+          if [[ -n "${prev_tag}" ]]; then
+            echo "prev_tag=${prev_tag}" >> "$GITHUB_OUTPUT"
+            echo "prev_manifest=/tmp/prev-manifest.json" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download baseline artifact (first release only)
+        if: steps.prev.outputs.prev_manifest == '' && needs.bluebuild.outputs.has_baseline == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: prev-manifest
+          path: /tmp
+
+      - name: Collect current image manifest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          owner_lower="${GITHUB_REPOSITORY_OWNER,,}"
+          img_name="$(awk '/^name:/{sub(/^[^:]*:[[:space:]]*/, ""); sub(/[[:space:]]+#.*$/, ""); print; exit}' recipes/recipes.yml | tr -d '"'\'' ')"
+          base_image="$(awk '/^base-image:/{sub(/^[^:]*:[[:space:]]*/, ""); sub(/[[:space:]]+#.*$/, ""); print; exit}' recipes/recipes.yml | tr -d '"'\'' ')"
+          img_ver="$(awk '/^image-version:/{sub(/^[^:]*:[[:space:]]*/, ""); sub(/[[:space:]]+#.*$/, ""); print; exit}' recipes/recipes.yml | tr -d '"'\'' ')"
+          image_ref="ghcr.io/${owner_lower}/${img_name}:latest"
+          base_ref="${base_image}:${img_ver}"
+
+          echo "${GH_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          if command -v skopeo >/dev/null 2>&1; then
+            echo "${GH_TOKEN}" | skopeo login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin >/dev/null 2>&1 || true
+          fi
+
+          bash .github/scripts/collect-manifest.sh "${image_ref}" /tmp/manifest.json "${base_ref}"
+
+      - name: Determine release tag and generate notes
+        id: notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEEPSEEK_API_KEY: ${{ secrets.DeepSeek }}
+        run: |
+          prev_manifest="${{ steps.prev.outputs.prev_manifest }}"
+          if [[ -z "${prev_manifest}" && -f /tmp/prev-manifest.json ]]; then
+            prev_manifest="/tmp/prev-manifest.json"
+          fi
+          prev_tag="${{ steps.prev.outputs.prev_tag }}"
+
+          img_ver="$(awk '/^image-version:/{sub(/^[^:]*:[[:space:]]*/, ""); sub(/[[:space:]]+#.*$/, ""); print; exit}' recipes/recipes.yml | tr -d '"'\'' ')"
+          today="$(date -u +%Y%m%d)"
+          tag="${img_ver}-${today}"
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            tag="${img_ver}-${today}-$(date -u +%H%M)"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+          python3 .github/scripts/generate-release.py \
+            --curr /tmp/manifest.json \
+            --prev "${prev_manifest}" \
+            --prev-tag "${prev_tag}" \
+            --release-tag "${tag}" \
+            --out-body /tmp/release-body.md \
+            --out-diff /tmp/diff-report.md \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        if: steps.notes.outputs.has_changes == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ steps.notes.outputs.tag }}" \
+            /tmp/manifest.json \
+            /tmp/diff-report.md \
+            --target "${GITHUB_SHA}" \
+            --title "lumios ${{ steps.notes.outputs.tag }}" \
+            --notes-file /tmp/release-body.md
+
+      - name: Write workflow summary
+        shell: bash
+        run: |
+          if [[ "${{ steps.notes.outputs.has_changes }}" == "true" ]]; then
+            cat /tmp/release-body.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "本次构建相比上一版本（${{ steps.prev.outputs.prev_tag }}）无软件包、基础镜像或仓库提交变更，已跳过创建 Release。" >> "$GITHUB_STEP_SUMMARY"
+          fi
