@@ -134,6 +134,7 @@ modules:
         - mpv
         - zenity
         - nautilus-python
+        - mpv-libs
   # L9 在线最新
   - type: gnome-extensions
     install:
