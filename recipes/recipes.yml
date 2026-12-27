@@ -46,22 +46,14 @@ modules:
     scripts:
       - override-mutter.sh
 
-  # L3 系统软件：跟随 Fedora
+  # L3 系统软件
   - type: dnf
     install:
       packages:
-        #- libgda
-        - fuse-libs
-        #- libgda-sqlite
-        - podman-compose
-        - freerdp
         - librime-lua
         - firefox-langpacks
         - ibus-rime
-        - gstreamer1-plugin-gtk4
-        - kexec-tools
-
-  # L4 CLI：低频，体积小
+    # L4 CLI：低频，体积小
   - type: dnf
     install:
       packages:
@@ -116,12 +108,32 @@ modules:
       copr:
         - oak443/clash-verge-rev
         - rivenirvana/morewaita-icon-theme
+        - scottames/ghostty
     install:
       packages:
         - gnome-tweaks
         - morewaita-icon-theme
         - clash-verge-rev
-
+        - ghoosty
+ 
+  # L3 系统拓展补丁
+  - type: dnf
+    install:
+      packages:
+        #- libgda
+        - fuse-libs
+        #- libgda-sqlite
+        ## these are for winboat
+        - podman-compose
+        - freerdp 
+        ## hanabi need this
+        - gstreamer1-plugin-gtk4
+        ## fast reboot tools
+        - kexec-tools
+        ##
+        - mpv
+        - zenity
+        - nautilus-python
   # L9 在线最新
   - type: gnome-extensions
     install:
