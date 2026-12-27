@@ -114,7 +114,7 @@ modules:
         - gnome-tweaks
         - morewaita-icon-theme
         - clash-verge-rev
-        - ghoosty
+        - ghostty
  
   # L3 系统拓展补丁
   - type: dnf
