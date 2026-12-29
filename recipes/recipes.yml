@@ -135,6 +135,7 @@ modules:
         - zenity
         - nautilus-python
         - mpv-libs
+        - librime-octagram
   # L9 在线最新
   - type: gnome-extensions
     install:
